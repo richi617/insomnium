@@ -144,6 +144,7 @@ const normalizeMimeType = (mode?: string) => {
 export interface CodeEditorHandle {
   setValue: (value: string) => void;
   getValue: () => string;
+  getCodeMirror: () => CodeMirror.EditorFromTextArea | null;
   scrollToSelection: (chStart: number, chEnd: number, lineStart: number, lineEnd: number) => void;
   selectAll: () => void;
   focus: () => void;
@@ -519,6 +520,7 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(({
   useImperativeHandle(ref, () => ({
     setValue: value => codeMirror.current?.setValue(value),
     getValue: () => codeMirror.current?.getValue() || '',
+    getCodeMirror: () => codeMirror.current,
     selectAll: () => codeMirror.current?.setSelection({ line: 0, ch: 0 }, { line: codeMirror.current.lineCount(), ch: 0 }),
     focus: () => codeMirror.current?.focus(),
     scrollToSelection: (chStart: number, chEnd: number, lineStart: number, lineEnd: number) => {

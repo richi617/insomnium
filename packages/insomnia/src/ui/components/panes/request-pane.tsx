@@ -1,4 +1,4 @@
-import React, { type FC, useEffect, useState } from 'react';
+import React, { type FC, useEffect, useRef, useState } from 'react';
 import { useParams, useRouteLoaderData } from 'react-router-dom';
 import styled from 'styled-components';
 
@@ -33,7 +33,7 @@ import { ErrorBoundary } from '../error-boundary';
 import { MarkdownPreview } from '../markdown-preview';
 import { RequestSettingsModal } from '../modals/request-settings-modal';
 import { RenderedQueryString } from '../rendered-query-string';
-import { RequestUrlBar } from '../request-url-bar';
+import { RequestUrlBar, type RequestUrlBarHandle } from '../request-url-bar';
 import { Pane, PaneHeader } from './pane';
 import { PlaceholderRequestPane } from './placeholder-request-pane';
 const HeaderContainer = styled.div({
@@ -79,6 +79,7 @@ export const RequestPane: FC<Props> = ({
   const { activeRequest, activeRequestMeta, examples = [] } = useRouteLoaderData('request/:requestId') as RequestLoaderData;
   const { workspaceId, requestId } = useParams() as { organizationId: string; projectId: string; workspaceId: string; requestId: string };
   const patchSettings = useSettingsPatcher();
+  const requestUrlBarRef = useRef<RequestUrlBarHandle>(null);
   const [isRequestSettingsModalOpen, setIsRequestSettingsModalOpen] =
     useState(false);
   const patchRequest = useRequestSetter();
@@ -152,6 +153,7 @@ export const RequestPane: FC<Props> = ({
       <PaneHeader >
         <ErrorBoundary errorClassName="font-error pad text-center">
           <RequestUrlBar
+            ref={requestUrlBarRef}
             key={requestId}
             uniquenessKey={`${uniqueKeyReq}::${urlImports}`}
             handleAutocompleteUrls={() => queryAllWorkspaceUrls(workspaceId, models.request.type, requestId)}
@@ -166,6 +168,7 @@ export const RequestPane: FC<Props> = ({
             key={uniqueKey}
             request={activeRequest}
             environmentId={environmentId}
+            onSend={() => requestUrlBarRef.current?.send()}
           />
         </TabItem>
         <TabItem key="auth" title={<AuthDropdown withPlugins />}>

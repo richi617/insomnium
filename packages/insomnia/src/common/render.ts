@@ -548,6 +548,27 @@ export async function getRenderedRequestAndContext(
   // Remove disabled headers
   renderedRequest.headers = renderedRequest.headers.filter(p => !p.disabled);
 
+  // Inject global headers defined in environment under `headers` (without overriding request-level headers)
+  const envHeaders = !literal ? renderContext.headers : undefined;
+  if (envHeaders && typeof envHeaders === 'object' && !Array.isArray(envHeaders)) {
+    const existingHeaderNames = new Set(
+      renderedRequest.headers.map(h => h.name.trim().toLowerCase()),
+    );
+    for (const [name, value] of Object.entries(envHeaders)) {
+      const normalizedName = name.trim();
+      if (!normalizedName || value === null || value === undefined) {
+        continue;
+      }
+      if (!existingHeaderNames.has(normalizedName.toLowerCase())) {
+        renderedRequest.headers.push({
+          name: normalizedName,
+          value: String(value),
+        });
+        existingHeaderNames.add(normalizedName.toLowerCase());
+      }
+    }
+  }
+
   // Remove disabled body params
   if (renderedRequest.body && Array.isArray(renderedRequest.body.params)) {
     renderedRequest.body.params = renderedRequest.body.params.filter(p => !p.disabled);

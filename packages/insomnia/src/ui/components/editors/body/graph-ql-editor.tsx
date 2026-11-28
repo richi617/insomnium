@@ -1,4 +1,4 @@
-import type { LintOptions, ShowHintOptions, TextMarker } from 'codemirror';
+import type { Editor, LineWidget, LintOptions, ShowHintOptions, TextMarker } from 'codemirror';
 import type { GraphQLInfoOptions } from 'codemirror-graphql/info';
 import type { ModifiedGraphQLJumpOptions } from 'codemirror-graphql/jump';
 import type { OpenDialogOptions } from 'electron';
@@ -60,6 +60,18 @@ function getGraphQLContent(body: GraphQLBody, query?: string, operationName?: st
 }
 
 const isOperationDefinition = (def: DefinitionNode): def is OperationDefinitionNode => def.kind === Kind.OPERATION_DEFINITION;
+
+const findOperationAtOffset = (
+  documentAST: DocumentNode | null,
+  offset: number,
+): OperationDefinitionNode | undefined => {
+  if (!documentAST) {
+    return undefined;
+  }
+  return documentAST.definitions
+    .filter(isOperationDefinition)
+    .find(def => def.loc && offset >= def.loc.start && offset <= def.loc.end);
+};
 
 const fetchGraphQLSchemaForRequest = async ({
   requestId,
@@ -157,6 +169,7 @@ interface GraphQLBody {
 
 interface Props {
   onChange: (value: string) => void;
+  onSend?: () => void;
   request: Request;
   environmentId: string;
   className?: string;
@@ -179,6 +192,7 @@ export const GraphQLEditor: FC<Props> = ({
   request,
   environmentId,
   onChange,
+  onSend,
   className,
   uniquenessKey,
   workspaceId,
@@ -291,6 +305,161 @@ export const GraphQLEditor: FC<Props> = ({
     onChange(content);
     setState(prevState => ({ ...prevState, body: { ...prevState.body, operationName } }));
   };
+
+  const latestStateRef = useRef(state);
+  latestStateRef.current = state;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const onSendRef = useRef(onSend);
+  onSendRef.current = onSend;
+  const operationWidgetsRef = useRef<LineWidget[]>([]);
+
+  const executeOperation = (targetOperationName: string) => {
+    const currentState = latestStateRef.current;
+    const liveQuery = editorRef.current?.getValue() ?? currentState.body.query;
+    const baseBody: GraphQLBody = targetOperationName
+      ? currentState.body
+      : { ...currentState.body, operationName: undefined };
+    const content = getGraphQLContent(baseBody, liveQuery, targetOperationName || undefined);
+    onChangeRef.current(content);
+    setState(prevState => ({
+      ...prevState,
+      body: {
+        ...prevState.body,
+        query: liveQuery,
+        operationName: targetOperationName || undefined,
+      },
+    }));
+    onSendRef.current?.();
+  };
+  const executeOperationRef = useRef(executeOperation);
+  executeOperationRef.current = executeOperation;
+
+  // Render inline "Run" buttons above each GraphQL operation in the editor
+  useEffect(() => {
+    operationWidgetsRef.current.forEach(widget => widget.clear());
+    operationWidgetsRef.current = [];
+
+    const cm = editorRef.current?.getCodeMirror();
+    if (!cm || !state.documentAST) {
+      return;
+    }
+
+    const opDefs = state.documentAST.definitions.filter(isOperationDefinition);
+    for (const def of opDefs) {
+      if (!def.loc) {
+        continue;
+      }
+      const line = def.loc.startToken.line - 1;
+      const opName = def.name?.value || '';
+      const opType = def.operation;
+      const isActive = opName ? opName === state.body.operationName : opDefs.length === 1;
+
+      const wrapper = document.createElement('div');
+      wrapper.className = 'graphql-editor__inline-run-row';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `graphql-editor__inline-run-btn graphql-editor__inline-run-btn--${opType}${isActive ? ' graphql-editor__inline-run-btn--active' : ''}`;
+      btn.title = opName
+        ? `Run ${opType} ${opName} (Ctrl+Enter)`
+        : `Run ${opType} (Ctrl+Enter)`;
+
+      const icon = document.createElement('i');
+      icon.className = 'fa fa-play';
+      btn.appendChild(icon);
+
+      const label = document.createElement('span');
+      label.textContent = opName ? ` Run ${opName}` : ` Run ${opType}`;
+      btn.appendChild(label);
+
+      btn.addEventListener('mousedown', event => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      btn.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        executeOperationRef.current(opName);
+      });
+
+      wrapper.appendChild(btn);
+      const lineWidget = cm.addLineWidget(line, wrapper, {
+        above: true,
+        coverGutter: false,
+        noHScroll: true,
+      });
+      operationWidgetsRef.current.push(lineWidget);
+    }
+
+    return () => {
+      operationWidgetsRef.current.forEach(widget => widget.clear());
+      operationWidgetsRef.current = [];
+    };
+  }, [state.documentAST, state.body.operationName]);
+
+  // Keep active operation synced with cursor position and execute operation at cursor on Ctrl+Enter / Cmd+Enter
+  useEffect(() => {
+    const cm = editorRef.current?.getCodeMirror();
+    if (!cm) {
+      return;
+    }
+
+    const handleCursorActivity = (doc: Editor) => {
+      const currentState = latestStateRef.current;
+      const offset = doc.indexFromPos(doc.getCursor());
+      const opAtCursor = findOperationAtOffset(currentState.documentAST, offset);
+      const opName = opAtCursor?.name?.value;
+      if (opName && opName !== currentState.body.operationName) {
+        const content = getGraphQLContent(currentState.body, undefined, opName);
+        onChangeRef.current(content);
+        setState(prevState => ({
+          ...prevState,
+          body: { ...prevState.body, operationName: opName },
+        }));
+      }
+    };
+
+    const handleKeyDown = (doc: Editor, event: KeyboardEvent) => {
+      const isRunShortcut = (event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.shiftKey && !event.altKey;
+      if (!isRunShortcut) {
+        return;
+      }
+
+      // Prevent CodeMirror from inserting a newline and prevent RequestUrlBar from double-sending
+      // @ts-expect-error -- CodeMirror internal flag
+      event.codemirrorIgnore = true;
+      event.preventDefault();
+      event.stopPropagation();
+
+      const liveQuery = doc.getValue();
+      const offset = doc.indexFromPos(doc.getCursor());
+      let liveAST = latestStateRef.current.documentAST;
+      try {
+        liveAST = parse(liveQuery);
+      } catch {
+        // Fallback to last parsed AST if query has a syntax error
+      }
+
+      const opDefs = liveAST?.definitions.filter(isOperationDefinition) || [];
+      const opAtCursor = findOperationAtOffset(liveAST, offset);
+      let targetOpName = latestStateRef.current.body.operationName || '';
+      if (opAtCursor) {
+        targetOpName = opAtCursor.name?.value || '';
+      } else if (opDefs.length === 1) {
+        targetOpName = opDefs[0].name?.value || '';
+      }
+
+      executeOperationRef.current(targetOpName);
+    };
+
+    cm.on('cursorActivity', handleCursorActivity);
+    cm.on('keydown', handleKeyDown);
+    return () => {
+      cm.off('cursorActivity', handleCursorActivity);
+      cm.off('keydown', handleKeyDown);
+    };
+  }, []);
   const changeVariables = (variablesInput: string) => {
     try {
       const variables = JSON.parse(variablesInput || '{}');

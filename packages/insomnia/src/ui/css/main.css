@@ -1755,6 +1755,52 @@ html {
   cursor: pointer;
   font-weight: bold;
 }
+.graphql-editor .graphql-editor__inline-run-row {
+  padding: 4px 0 1px 4px;
+  line-height: 1;
+}
+.graphql-editor .graphql-editor__inline-run-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-family: var(--font-default);
+  line-height: 1.4;
+  color: var(--hl);
+  background: var(--hl-xxs);
+  border: 1px solid var(--hl-sm);
+  border-radius: 3px;
+  cursor: pointer;
+  opacity: 0.8;
+  transition: opacity 0.12s ease, background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.graphql-editor .graphql-editor__inline-run-btn i {
+  font-size: 9px;
+}
+.graphql-editor .graphql-editor__inline-run-btn--active {
+  opacity: 1;
+  color: var(--color-surprise);
+  border-color: var(--color-surprise);
+}
+.graphql-editor .graphql-editor__inline-run-btn--mutation.graphql-editor__inline-run-btn--active {
+  color: var(--color-warning);
+  border-color: var(--color-warning);
+}
+.graphql-editor .graphql-editor__inline-run-btn:hover,
+.graphql-editor .graphql-editor__inline-run-btn--active:hover {
+  opacity: 1;
+  color: var(--color-font-surprise);
+  background: var(--color-surprise);
+  border-color: var(--color-surprise);
+}
+.graphql-editor .graphql-editor__inline-run-btn--mutation:hover,
+.graphql-editor .graphql-editor__inline-run-btn--mutation.graphql-editor__inline-run-btn--active:hover {
+  opacity: 1;
+  color: var(--color-font-warning);
+  background: var(--color-warning);
+  border-color: var(--color-warning);
+}
 .CodeMirror-info {
   background: var(--color-bg);
   position: fixed;

@@ -42,8 +42,9 @@ interface Props {
   onPaste: (text: string) => void;
 }
 
-interface RequestUrlBarHandle {
+export interface RequestUrlBarHandle {
   focusInput: () => void;
+  send: () => void;
 }
 
 export const RequestUrlBar = forwardRef<RequestUrlBarHandle, Props>(({
@@ -69,7 +70,16 @@ export const RequestUrlBar = forwardRef<RequestUrlBarHandle, Props>(({
     }
   }, [inputRef]);
 
-  useImperativeHandle(ref, () => ({ focusInput }), [focusInput]);
+  const sendOrConnectRef = useRef<() => void>(() => {});
+
+  useImperativeHandle(ref, () => ({
+    focusInput,
+    send: () => {
+      if (activeRequest.url) {
+        sendOrConnectRef.current();
+      }
+    },
+  }), [activeRequest.url, focusInput]);
 
   const [currentInterval, setCurrentInterval] = useState<number | null>(null);
   const [currentTimeout, setCurrentTimeout] = useState<number | undefined>(undefined);
@@ -148,6 +158,8 @@ export const RequestUrlBar = forwardRef<RequestUrlBarHandle, Props>(({
       });
     }
   };
+
+  sendOrConnectRef.current = sendOrConnect;
 
   useInterval(sendOrConnect, currentInterval ? currentInterval : null);
   useTimeoutWhen(sendOrConnect, currentTimeout, !!currentTimeout);
