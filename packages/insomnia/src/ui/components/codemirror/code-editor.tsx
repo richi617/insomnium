@@ -391,10 +391,13 @@ export const CodeEditor = forwardRef<CodeEditorHandle, CodeEditorProps>(({
           // Only operate on one-letter keys. This will filter out
           // any special keys (Backspace, Enter, etc)
           const isModifier = event.metaKey || event.ctrlKey || event.altKey || event.key.length > 1;
+          const cursor = doc.getCursor();
+          const tokenType = doc.getTokenTypeAt(cursor);
+          const isInComment = tokenType === 'comment' || event.key === '#' || event.key === ' ';
           // You don't want to re-trigger the hint dropdown if it's already open
           // for other reasons, like forcing its display with Ctrl+Space
           const isDropdownActive = codeMirror.current?.isHintDropdownActive();
-          if ((isAutoCompleteBinding || !isModifier) && !isDropdownActive) {
+          if ((isAutoCompleteBinding || (!isModifier && !isInComment)) && !isDropdownActive) {
             doc.execCommand('autocomplete');
           }
         }

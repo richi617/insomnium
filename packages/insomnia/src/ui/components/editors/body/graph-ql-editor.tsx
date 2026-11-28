@@ -3,10 +3,10 @@ import type { GraphQLInfoOptions } from 'codemirror-graphql/info';
 import type { ModifiedGraphQLJumpOptions } from 'codemirror-graphql/jump';
 import type { OpenDialogOptions } from 'electron';
 import { readFileSync } from 'fs';
-import { type DefinitionNode, type DocumentNode, type GraphQLNonNull, type GraphQLSchema, Kind, type NonNullTypeNode, type OperationDefinitionNode, parse, typeFromAST } from 'graphql';
+import { type DefinitionNode, type DocumentNode, type FragmentDefinitionNode, type GraphQLNonNull, type GraphQLSchema, Kind, type NonNullTypeNode, type OperationDefinitionNode, parse, typeFromAST } from 'graphql';
 import { buildClientSchema, getIntrospectionQuery } from 'graphql/utilities';
 import type { Maybe } from 'graphql-language-service';
-import React, { type FC, useEffect, useRef, useState } from 'react';
+import React, { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactDOM from 'react-dom';
 import { useRouteLoaderData } from 'react-router-dom';
 import { useLocalStorage } from 'react-use';
@@ -60,6 +60,136 @@ function getGraphQLContent(body: GraphQLBody, query?: string, operationName?: st
 }
 
 const isOperationDefinition = (def: DefinitionNode): def is OperationDefinitionNode => def.kind === Kind.OPERATION_DEFINITION;
+
+const isExecutableDefinition = (
+  def: DefinitionNode,
+): def is OperationDefinitionNode | FragmentDefinitionNode =>
+  def.kind === Kind.OPERATION_DEFINITION || def.kind === Kind.FRAGMENT_DEFINITION;
+
+interface DefinitionMeta {
+  key: string;
+  startLine: number;
+  endLine: number;
+  openBraceLine: number;
+}
+
+const getExecutableDefinitionsMeta = (documentAST: DocumentNode | null): DefinitionMeta[] => {
+  if (!documentAST) {
+    return [];
+  }
+  const unnamedCounts: Record<string, number> = {};
+  const result: DefinitionMeta[] = [];
+  for (const def of documentAST.definitions) {
+    if (!isExecutableDefinition(def) || !def.loc) {
+      continue;
+    }
+    const name = def.name?.value;
+    let key: string;
+    if (name) {
+      key = `${def.kind}:${name}`;
+    } else {
+      unnamedCounts[def.kind] = (unnamedCounts[def.kind] || 0) + 1;
+      key = `${def.kind}:__unnamed_${unnamedCounts[def.kind]}`;
+    }
+    const startLine = def.loc.startToken.line - 1;
+    const endLine = def.loc.endToken.line - 1;
+    const openBraceLine = def.selectionSet.loc ? def.selectionSet.loc.startToken.line - 1 : startLine;
+    result.push({ key, startLine, endLine, openBraceLine });
+  }
+  return result;
+};
+
+const normalizeFoldOpener = (lineText: string): string => {
+  const match = lineText.match(/^(.*?)([{[](?:\s*))$/) || lineText.match(/^(.*?)([{[].*)$/);
+  const prefix = match ? match[1] : lineText;
+  return prefix.replace(/\s+/g, ' ').trim();
+};
+
+type SavedFold =
+  | { type: 'top-level'; defKey: string }
+  | { type: 'nested'; defKey: string; openerKey: string; occIndex: number }
+  | { type: 'line'; line: number };
+
+const captureGraphQLFolds = (cm: Editor, documentAST: DocumentNode | null): SavedFold[] => {
+  const defs = getExecutableDefinitionsMeta(documentAST);
+  const foldLines = new Set<number>();
+  for (const mark of cm.getAllMarks()) {
+    if (!(mark as { __isFold?: boolean }).__isFold) {
+      continue;
+    }
+    const range = mark.find();
+    if (range && 'from' in range) {
+      foldLines.add(range.from.line);
+    }
+  }
+
+  const saved: SavedFold[] = [];
+  for (const line of [...foldLines].sort((a, b) => a - b)) {
+    const enclosing = defs.find(d => line >= d.startLine && line <= d.endLine);
+    if (!enclosing) {
+      saved.push({ type: 'line', line });
+      continue;
+    }
+    if (line === enclosing.startLine || line === enclosing.openBraceLine) {
+      saved.push({ type: 'top-level', defKey: enclosing.key });
+      continue;
+    }
+    const openerKey = normalizeFoldOpener(cm.getLine(line) || '');
+    let occIndex = 0;
+    for (let l = enclosing.startLine; l < line; l++) {
+      if (normalizeFoldOpener(cm.getLine(l) || '') === openerKey) {
+        occIndex++;
+      }
+    }
+    saved.push({ type: 'nested', defKey: enclosing.key, openerKey, occIndex });
+  }
+  return saved;
+};
+
+const restoreGraphQLFolds = (cm: Editor, documentAST: DocumentNode | null, savedFolds: SavedFold[]) => {
+  if (!savedFolds.length) {
+    return;
+  }
+  const defs = getExecutableDefinitionsMeta(documentAST);
+  const defByKey = new Map(defs.map(d => [d.key, d]));
+  const foldAt = (line: number) => {
+    if (line >= 0 && line < cm.lineCount()) {
+      // @ts-expect-error -- foldCode is added by CodeMirror foldcode addon
+      cm.foldCode({ line, ch: 0 }, null, 'fold');
+    }
+  };
+
+  // Restore nested folds first so inner folds remain intact inside collapsed outer definitions
+  for (const fold of savedFolds) {
+    if (fold.type === 'nested') {
+      const def = defByKey.get(fold.defKey);
+      if (!def) {
+        continue;
+      }
+      let seen = 0;
+      for (let l = def.startLine; l <= def.endLine; l++) {
+        if (normalizeFoldOpener(cm.getLine(l) || '') === fold.openerKey) {
+          if (seen === fold.occIndex) {
+            foldAt(l);
+            break;
+          }
+          seen++;
+        }
+      }
+    } else if (fold.type === 'line') {
+      foldAt(fold.line);
+    }
+  }
+
+  for (const fold of savedFolds) {
+    if (fold.type === 'top-level') {
+      const def = defByKey.get(fold.defKey);
+      if (def) {
+        foldAt(def.openBraceLine);
+      }
+    }
+  }
+};
 
 const findOperationAtOffset = (
   documentAST: DocumentNode | null,
@@ -284,17 +414,64 @@ export const GraphQLEditor: FC<Props> = ({
   } = useRouteLoaderData('root') as RootLoaderData;
   const { editorIndentWithTabs, editorIndentSize } = settings;
   const beautifyRequestBody = async () => {
-    const { body } = state;
-    const prettyQuery = (await import('prettier')).format(body.query, {
+    const cm = editorRef.current?.getCodeMirror();
+    const currentQuery = cm?.getValue() ?? state.body.query;
+    const prettyQuery = (await import('prettier')).format(currentQuery, {
       parser: 'graphql',
       useTabs: editorIndentWithTabs,
       tabWidth: editorIndentSize,
     });
-    changeQuery(prettyQuery);
-    // Update editor contents
-    if (editorRef.current) {
+
+    if (!cm) {
+      changeQuery(prettyQuery);
       editorRef.current?.setValue(prettyQuery);
+      return;
     }
+
+    let oldAST = state.documentAST;
+    try {
+      oldAST = parse(currentQuery);
+    } catch {
+      // Keep last known AST if current query had a syntax error
+    }
+
+    let prettyAST: DocumentNode | null = null;
+    try {
+      prettyAST = parse(prettyQuery);
+    } catch {
+      prettyAST = null;
+    }
+
+    const oldCursor = cm.getCursor();
+    const oldScroll = cm.getScrollInfo();
+    const oldCursorTop = cm.charCoords(oldCursor, 'local').top;
+    const oldViewportOffset = oldCursorTop - oldScroll.top;
+    const oldDefs = getExecutableDefinitionsMeta(oldAST);
+    const oldEnclosingDef = oldDefs.find(d => oldCursor.line >= d.startLine && oldCursor.line <= d.endLine);
+    const relLineInDef = oldEnclosingDef ? oldCursor.line - oldEnclosingDef.startLine : 0;
+    const savedFolds = captureGraphQLFolds(cm, oldAST);
+
+    cm.operation(() => {
+      cm.setValue(prettyQuery);
+      restoreGraphQLFolds(cm, prettyAST, savedFolds);
+
+      let targetLine = Math.min(oldCursor.line, Math.max(0, cm.lineCount() - 1));
+      if (oldEnclosingDef && prettyAST) {
+        const newDef = getExecutableDefinitionsMeta(prettyAST).find(d => d.key === oldEnclosingDef.key);
+        if (newDef) {
+          targetLine = Math.min(newDef.startLine + relLineInDef, newDef.endLine);
+        }
+      }
+      const lineLength = (cm.getLine(targetLine) || '').length;
+      const targetPos = { line: targetLine, ch: Math.min(oldCursor.ch, lineLength) };
+      cm.setCursor(targetPos, undefined, { scroll: false });
+
+      const newCursorTop = cm.charCoords(targetPos, 'local').top;
+      cm.scrollTo(oldScroll.left, Math.max(0, newCursorTop - oldViewportOffset));
+    });
+
+    cm.focus();
+    changeQuery(prettyQuery);
   };
 
   useDocBodyKeyboardShortcuts({
@@ -304,6 +481,17 @@ export const GraphQLEditor: FC<Props> = ({
     const content = getGraphQLContent(state.body, undefined, operationName);
     onChange(content);
     setState(prevState => ({ ...prevState, body: { ...prevState.body, operationName } }));
+
+    const cm = editorRef.current?.getCodeMirror();
+    const targetOp = state.documentAST?.definitions
+      .filter(isOperationDefinition)
+      .find(def => def.name?.value === operationName);
+    if (cm && targetOp?.loc) {
+      const line = targetOp.loc.startToken.line - 1;
+      cm.focus();
+      cm.setCursor({ line, ch: 0 });
+      cm.scrollIntoView({ line, ch: 0 }, 80);
+    }
   };
 
   const latestStateRef = useRef(state);
@@ -313,6 +501,7 @@ export const GraphQLEditor: FC<Props> = ({
   const onSendRef = useRef(onSend);
   onSendRef.current = onSend;
   const operationWidgetsRef = useRef<LineWidget[]>([]);
+  const operationWidgetsSignatureRef = useRef<string>('');
 
   const executeOperation = (targetOperationName: string) => {
     const currentState = latestStateRef.current;
@@ -335,68 +524,102 @@ export const GraphQLEditor: FC<Props> = ({
   const executeOperationRef = useRef(executeOperation);
   executeOperationRef.current = executeOperation;
 
-  // Render inline "Run" buttons above each GraphQL operation in the editor
+  // Clear inline widgets only on unmount
   useEffect(() => {
-    operationWidgetsRef.current.forEach(widget => widget.clear());
-    operationWidgetsRef.current = [];
+    return () => {
+      operationWidgetsRef.current.forEach(widget => widget.clear());
+      operationWidgetsRef.current = [];
+      operationWidgetsSignatureRef.current = '';
+    };
+  }, []);
 
+  // Render inline "Run" buttons above each GraphQL operation in the editor
+  // Only rebuild when operation positions/names/active state actually change to avoid scroll jitter while typing
+  useEffect(() => {
     const cm = editorRef.current?.getCodeMirror();
-    if (!cm || !state.documentAST) {
+    if (!cm) {
+      return;
+    }
+
+    if (!state.documentAST) {
+      // Keep existing widgets while the user is mid-typing a temporary syntax error;
+      // only clear them if the editor was emptied.
+      if (!state.body.query.trim() && operationWidgetsRef.current.length > 0) {
+        cm.operation(() => {
+          operationWidgetsRef.current.forEach(widget => widget.clear());
+          operationWidgetsRef.current = [];
+          operationWidgetsSignatureRef.current = '';
+        });
+      }
       return;
     }
 
     const opDefs = state.documentAST.definitions.filter(isOperationDefinition);
-    for (const def of opDefs) {
-      if (!def.loc) {
-        continue;
-      }
-      const line = def.loc.startToken.line - 1;
-      const opName = def.name?.value || '';
-      const opType = def.operation;
-      const isActive = opName ? opName === state.body.operationName : opDefs.length === 1;
-
-      const wrapper = document.createElement('div');
-      wrapper.className = 'graphql-editor__inline-run-row';
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `graphql-editor__inline-run-btn graphql-editor__inline-run-btn--${opType}${isActive ? ' graphql-editor__inline-run-btn--active' : ''}`;
-      btn.title = opName
-        ? `Run ${opType} ${opName} (Ctrl+Enter)`
-        : `Run ${opType} (Ctrl+Enter)`;
-
-      const icon = document.createElement('i');
-      icon.className = 'fa fa-play';
-      btn.appendChild(icon);
-
-      const label = document.createElement('span');
-      label.textContent = opName ? ` Run ${opName}` : ` Run ${opType}`;
-      btn.appendChild(label);
-
-      btn.addEventListener('mousedown', event => {
-        event.preventDefault();
-        event.stopPropagation();
-      });
-      btn.addEventListener('click', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        executeOperationRef.current(opName);
+    const descriptors = opDefs
+      .filter(def => Boolean(def.loc))
+      .map(def => {
+        const line = def.loc!.startToken.line - 1;
+        const opName = def.name?.value || '';
+        const opType = def.operation;
+        const isActive = opName ? opName === state.body.operationName : opDefs.length === 1;
+        return { line, opName, opType, isActive };
       });
 
-      wrapper.appendChild(btn);
-      const lineWidget = cm.addLineWidget(line, wrapper, {
-        above: true,
-        coverGutter: false,
-        noHScroll: true,
-      });
-      operationWidgetsRef.current.push(lineWidget);
+    const nextSignature = descriptors
+      .map(d => `${d.line}:${d.opType}:${d.opName}:${d.isActive ? 1 : 0}`)
+      .join('|');
+
+    if (nextSignature === operationWidgetsSignatureRef.current) {
+      return;
     }
 
-    return () => {
+    const prevScroll = cm.getScrollInfo();
+    cm.operation(() => {
       operationWidgetsRef.current.forEach(widget => widget.clear());
       operationWidgetsRef.current = [];
-    };
-  }, [state.documentAST, state.body.operationName]);
+
+      for (const { line, opName, opType, isActive } of descriptors) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'graphql-editor__inline-run-row';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `graphql-editor__inline-run-btn graphql-editor__inline-run-btn--${opType}${isActive ? ' graphql-editor__inline-run-btn--active' : ''}`;
+        btn.title = opName
+          ? `Run ${opType} ${opName} (Ctrl+Enter)`
+          : `Run ${opType} (Ctrl+Enter)`;
+
+        const icon = document.createElement('i');
+        icon.className = 'fa fa-play';
+        btn.appendChild(icon);
+
+        const label = document.createElement('span');
+        label.textContent = opName ? ` Run ${opName}` : ` Run ${opType}`;
+        btn.appendChild(label);
+
+        btn.addEventListener('mousedown', event => {
+          event.preventDefault();
+          event.stopPropagation();
+        });
+        btn.addEventListener('click', event => {
+          event.preventDefault();
+          event.stopPropagation();
+          executeOperationRef.current(opName);
+        });
+
+        wrapper.appendChild(btn);
+        const lineWidget = cm.addLineWidget(line, wrapper, {
+          above: true,
+          coverGutter: false,
+          noHScroll: true,
+        });
+        operationWidgetsRef.current.push(lineWidget);
+      }
+
+      operationWidgetsSignatureRef.current = nextSignature;
+      cm.scrollTo(prevScroll.left, prevScroll.top);
+    });
+  }, [state.documentAST, state.body.operationName, state.body.query]);
 
   // Keep active operation synced with cursor position and execute operation at cursor on Ctrl+Enter / Cmd+Enter
   useEffect(() => {
@@ -607,24 +830,27 @@ export const GraphQLEditor: FC<Props> = ({
     );
   }
 
-  let graphqlOptions: {
-    hintOptions: ShowHintOptions;
-    infoOptions: GraphQLInfoOptions;
-    jumpOptions: ModifiedGraphQLJumpOptions;
-    lintOptions: LintOptions;
-  } | undefined;
-  const handleClickReference = (reference: Maybe<ActiveReference>, event: MouseEvent) => {
+  const handleClickReference = useCallback((reference: Maybe<ActiveReference>, event: MouseEvent) => {
     event.preventDefault();
     if (reference) {
-      setState(state => ({
-        ...state,
+      setState(prevState => ({
+        ...prevState,
         explorerVisible: true,
         activeReference: reference,
       }));
     }
-  };
-  if (schema) {
-    graphqlOptions = {
+  }, []);
+
+  const graphqlOptions = useMemo<{
+    hintOptions: ShowHintOptions;
+    infoOptions: GraphQLInfoOptions;
+    jumpOptions: ModifiedGraphQLJumpOptions;
+    lintOptions: LintOptions;
+  } | undefined>(() => {
+    if (!schema) {
+      return undefined;
+    }
+    return {
       hintOptions: {
         schema,
         completeSingle: false,
@@ -642,7 +868,7 @@ export const GraphQLEditor: FC<Props> = ({
         schema,
       },
     };
-  }
+  }, [handleClickReference, schema]);
   const canShowSchema = schema && !schemaIsFetching && !schemaFetchError && schemaLastFetchTime > 0;
   return (
     <div className="graphql-editor">
