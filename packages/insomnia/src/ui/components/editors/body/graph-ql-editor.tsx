@@ -12,7 +12,7 @@ import { useRouteLoaderData } from 'react-router-dom';
 import { useLocalStorage } from 'react-use';
 
 import { CONTENT_TYPE_JSON } from '../../../../common/constants';
-import { database as db } from '../../../../common/database';
+import { type ChangeBufferEvent, database as db } from '../../../../common/database';
 import { markdownToHTML } from '../../../../common/markdown-to-html';
 import { RENDER_PURPOSE_SEND } from '../../../../common/render';
 import type { ResponsePatch } from '../../../../main/network/libcurl-promise';
@@ -203,6 +203,12 @@ const findOperationAtOffset = (
     .find(def => def.loc && offset >= def.loc.start && offset <= def.loc.end);
 };
 
+// Schemas survive switching between requests/tabs, so Ctrl+Click (jump),
+// hover info, hints and lint keep working without a manual "Refresh Schema".
+const schemaCache = new Map<string, { schema: GraphQLSchema; fetchedAt: number }>();
+const schemaCacheKey = (requestId: string, environmentId: string, url: string) =>
+  `${requestId}::${environmentId}::${url}`;
+
 const fetchGraphQLSchemaForRequest = async ({
   requestId,
   url,
@@ -367,26 +373,46 @@ export const GraphQLEditor: FC<Props> = ({
     'graphql.automaticFetch',
     true
   );
-  const [schema, setSchema] = useState<GraphQLSchema | null>(null);
+  const cacheKey = schemaCacheKey(request._id, environmentId, request.url);
+  const cachedSchema = schemaCache.get(cacheKey);
+  const [schema, setSchemaState] = useState<GraphQLSchema | null>(cachedSchema?.schema ?? null);
+  const setSchema = useCallback((newSchema: GraphQLSchema | null) => {
+    setSchemaState(newSchema);
+    if (newSchema) {
+      schemaCache.set(cacheKey, { schema: newSchema, fetchedAt: Date.now() });
+    }
+  }, [cacheKey]);
   const [schemaFetchError, setSchemaFetchError] = useState<{
     message: string;
     response?: ResponsePatch | null;
   } | undefined>();
   const [schemaIsFetching, setSchemaIsFetching] = useState<boolean | null>(null);
-  const [schemaLastFetchTime, setSchemaLastFetchTime] = useState<number>(0);
+  const [schemaLastFetchTime, setSchemaLastFetchTime] = useState<number>(cachedSchema?.fetchedAt ?? 0);
   const editorRef = useRef<CodeEditorHandle>(null);
 
   useEffect(() => {
-    if (!automaticFetch) {
+    // A cached schema for this request/environment/url: show it right away
+    const cached = schemaCache.get(cacheKey);
+    if (cached) {
+      setSchemaState(cached.schema);
+      setSchemaLastFetchTime(cached.fetchedAt);
+      setSchemaFetchError(undefined);
+    } else {
+      setSchemaState(null);
+      setSchemaLastFetchTime(0);
+    }
+    if (!automaticFetch || cached) {
       return;
     }
     let isMounted = true;
-    const init = async () => {
-      // introspection sends the request, tags and all, so it waits until
-      // someone has sent it: just opening one from a shared collection sends nothing
-      if (!await models.response.getLatestForRequest(request._id, environmentId)) {
-        return;
+    let listener: ((changes: ChangeBufferEvent[]) => void) | null = null;
+    const removeListener = () => {
+      if (listener) {
+        db.offChange(listener);
+        listener = null;
       }
+    };
+    const fetchSchema = async () => {
       setSchemaIsFetching(true);
       const newState = await fetchGraphQLSchemaForRequest({
         requestId: request._id,
@@ -404,11 +430,36 @@ export const GraphQLEditor: FC<Props> = ({
         setSchemaIsFetching(false);
       }
     };
+    const init = async () => {
+      // introspection sends the request, tags and all, so it waits until
+      // someone has sent it: just opening one from a shared collection sends nothing
+      if (await models.response.getLatestForRequest(request._id, environmentId)) {
+        if (isMounted) {
+          fetchSchema();
+        }
+        return;
+      }
+      if (!isMounted) {
+        return;
+      }
+      // Not sent yet: fetch the schema as soon as the first response arrives,
+      // instead of waiting for a manual "Refresh Schema"
+      listener = (changes: ChangeBufferEvent[]) => {
+        const sent = changes.some(([event, doc]) =>
+          event === 'insert' && doc.type === models.response.type && doc.parentId === request._id);
+        if (sent && isMounted) {
+          removeListener();
+          fetchSchema();
+        }
+      };
+      db.onChange(listener);
+    };
     init();
     return () => {
       isMounted = false;
+      removeListener();
     };
-  }, [automaticFetch, environmentId, request._id, request.url, workspaceId]);
+  }, [automaticFetch, cacheKey, environmentId, request._id, request.url, setSchema, workspaceId]);
   const {
     settings,
   } = useRouteLoaderData('root') as RootLoaderData;
