@@ -9,6 +9,12 @@ Change any of these in **Preferences → Keyboard** (Ctrl+Shift+/, or ⌃⇧⌘/
 | Switch requests (quick switcher) | Ctrl+P | ⌘P |
 | Show recent requests | Ctrl+Tab | ⌃Tab |
 | Show recent requests (previous) | Ctrl+Shift+Tab | ⌃⇧Tab |
+| Close tab | Ctrl+W | ⌘W |
+| Reopen closed tab | Ctrl+Shift+T | ⇧⌘T |
+| Next tab | Ctrl+PageDown | ⌥⌘→ |
+| Previous tab | Ctrl+PageUp | ⌥⌘← |
+| Move tab left | Ctrl+Shift+PageUp | ⌃⇧PageUp |
+| Move tab right | Ctrl+Shift+PageDown | ⌃⇧PageDown |
 | Create HTTP request | Ctrl+N, Ctrl+Alt+N | ⌘N, ⌥⌘N |
 | Create folder | Ctrl+Shift+N | ⇧⌘N |
 | Duplicate request | Ctrl+D | ⌘D |
@@ -35,3 +41,7 @@ Change any of these in **Preferences → Keyboard** (Ctrl+Shift+/, or ⌃⇧⌘/
 | Reload plugins | Ctrl+Shift+R | ⇧⌘R |
 
 The quick switcher (Ctrl+P) searches the collection's requests: type words from a request's name, URL or folder. Ctrl+Tab lists them by when you last opened them, starting on the one before, so Ctrl+Tab then Enter goes back.
+
+The open requests' tabs take a browser's keys, and are handled as Firefox's are. Ctrl+W closes the open one, and Ctrl+Shift+T opens the last one closed again, where it was. Ctrl+Shift+PageUp and Ctrl+Shift+PageDown move the open one a place to the left or the right; with the focus on a tab, Ctrl+Shift+Home and Ctrl+Shift+End move it to the start or the end. Ctrl+1 to Ctrl+8 show a tab by its number, and Ctrl+9 the last one (⌘ on macOS). The keys for Home, End and the numbers aren't in the preferences.
+
+A tab also drags to another place along the strip. A right click on one has the rest: **Move to Start**, **Move to End**, **Close Tab**, **Close Tabs to Left**, **Close Tabs to Right**, **Close Other Tabs**, **Close All Tabs** and **Reopen Closed Tab**. On macOS, ⌘W closes the window once no tab is open.

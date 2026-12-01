@@ -882,5 +882,20 @@
   "All collections in {name}": "Todas las colecciones de {name}",
   "Switch to": "Cambiar a",
   "Saved: type a new one to replace it": "Guardado: escribe uno nuevo para reemplazarlo",
-  "Fetch Failed": "Error en el fetch"
+  "Fetch Failed": "Error en el fetch",
+  "Open requests": "Solicitudes abiertas",
+  "Close {name}": "Cerrar {name}",
+  "Tab Actions": "Acciones de la pestaña",
+  "Close Tab": "Cerrar pestaña",
+  "Reopen Closed Tab": "Reabrir pestaña cerrada",
+  "Next Tab": "Pestaña siguiente",
+  "Previous Tab": "Pestaña anterior",
+  "Move to Start": "Mover al inicio",
+  "Move to End": "Mover al final",
+  "Close Tabs to Left": "Cerrar pestañas a la izquierda",
+  "Close Tabs to Right": "Cerrar pestañas a la derecha",
+  "Close Other Tabs": "Cerrar las demás pestañas",
+  "Close All Tabs": "Cerrar todas las pestañas",
+  "Move Tab Left": "Mover pestaña a la izquierda",
+  "Move Tab Right": "Mover pestaña a la derecha"
 }
