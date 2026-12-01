@@ -12,7 +12,7 @@ import { useRouteLoaderData } from 'react-router-dom';
 import { useLocalStorage } from 'react-use';
 
 import { CONTENT_TYPE_JSON } from '../../../../common/constants';
-import { type ChangeBufferEvent, database as db } from '../../../../common/database';
+import { database as db } from '../../../../common/database';
 import { markdownToHTML } from '../../../../common/markdown-to-html';
 import { RENDER_PURPOSE_SEND } from '../../../../common/render';
 import type { ResponsePatch } from '../../../../main/network/libcurl-promise';
@@ -203,11 +203,11 @@ const findOperationAtOffset = (
     .find(def => def.loc && offset >= def.loc.start && offset <= def.loc.end);
 };
 
-// Schemas survive switching between requests/tabs, so Ctrl+Click (jump),
-// hover info, hints and lint keep working without a manual "Refresh Schema".
+// Schemas survive switching between requests/tabs on the same workspace/environment/url,
+// so Ctrl+Click (jump), hover info, hints and lint work immediately without a manual "Refresh Schema".
 const schemaCache = new Map<string, { schema: GraphQLSchema; fetchedAt: number }>();
-const schemaCacheKey = (requestId: string, environmentId: string, url: string) =>
-  `${requestId}::${environmentId}::${url}`;
+const schemaCacheKey = (workspaceId: string, environmentId: string, url: string) =>
+  `${workspaceId}::${environmentId}::${url.trim()}`;
 
 const fetchGraphQLSchemaForRequest = async ({
   requestId,
@@ -373,7 +373,7 @@ export const GraphQLEditor: FC<Props> = ({
     'graphql.automaticFetch',
     true
   );
-  const cacheKey = schemaCacheKey(request._id, environmentId, request.url);
+  const cacheKey = schemaCacheKey(workspaceId, environmentId, request.url);
   const cachedSchema = schemaCache.get(cacheKey);
   const [schema, setSchemaState] = useState<GraphQLSchema | null>(cachedSchema?.schema ?? null);
   const setSchema = useCallback((newSchema: GraphQLSchema | null) => {
@@ -401,17 +401,10 @@ export const GraphQLEditor: FC<Props> = ({
       setSchemaState(null);
       setSchemaLastFetchTime(0);
     }
-    if (!automaticFetch || cached) {
+    if (!automaticFetch || cached || !request.url.trim()) {
       return;
     }
     let isMounted = true;
-    let listener: ((changes: ChangeBufferEvent[]) => void) | null = null;
-    const removeListener = () => {
-      if (listener) {
-        db.offChange(listener);
-        listener = null;
-      }
-    };
     const fetchSchema = async () => {
       setSchemaIsFetching(true);
       const newState = await fetchGraphQLSchemaForRequest({
@@ -430,34 +423,9 @@ export const GraphQLEditor: FC<Props> = ({
         setSchemaIsFetching(false);
       }
     };
-    const init = async () => {
-      // introspection sends the request, tags and all, so it waits until
-      // someone has sent it: just opening one from a shared collection sends nothing
-      if (await models.response.getLatestForRequest(request._id, environmentId)) {
-        if (isMounted) {
-          fetchSchema();
-        }
-        return;
-      }
-      if (!isMounted) {
-        return;
-      }
-      // Not sent yet: fetch the schema as soon as the first response arrives,
-      // instead of waiting for a manual "Refresh Schema"
-      listener = (changes: ChangeBufferEvent[]) => {
-        const sent = changes.some(([event, doc]) =>
-          event === 'insert' && doc.type === models.response.type && doc.parentId === request._id);
-        if (sent && isMounted) {
-          removeListener();
-          fetchSchema();
-        }
-      };
-      db.onChange(listener);
-    };
-    init();
+    fetchSchema();
     return () => {
       isMounted = false;
-      removeListener();
     };
   }, [automaticFetch, cacheKey, environmentId, request._id, request.url, setSchema, workspaceId]);
   const {
@@ -920,6 +888,47 @@ export const GraphQLEditor: FC<Props> = ({
       },
     };
   }, [handleClickReference, schema]);
+
+  // Handle Ctrl+Click / Cmd+Click directly on GraphQL tokens so it always opens
+  // documentation instead of triggering CodeMirror's multi-cursor selection.
+  useEffect(() => {
+    const cm = editorRef.current?.getCodeMirror();
+    if (!cm || !graphqlOptions?.jumpOptions) {
+      return;
+    }
+
+    const handleMouseDown = (doc: Editor, event: MouseEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.button !== 0) {
+        return;
+      }
+      const pos = doc.coordsChar({ left: event.clientX, top: event.clientY });
+      const token = doc.getTokenAt(pos, true);
+      const docWithHelpers = doc as Editor & {
+        getHelper?: (
+          p: { line: number; ch: number },
+          type: string,
+        ) => ((t: unknown, opts: ModifiedGraphQLJumpOptions, editor: Editor) => Maybe<ActiveReference>) | undefined;
+        state?: { jump?: { destination?: Maybe<ActiveReference> } };
+      };
+      const getDestination = docWithHelpers.getHelper?.(pos, 'jump');
+      const destination = getDestination?.(token, graphqlOptions.jumpOptions, doc);
+      if (destination) {
+        // @ts-expect-error -- CodeMirror internal flag to prevent multi-cursor addSelection
+        event.codemirrorIgnore = true;
+        event.preventDefault();
+        event.stopPropagation();
+        if (docWithHelpers.state?.jump) {
+          docWithHelpers.state.jump.destination = null;
+        }
+        handleClickReference(destination, event);
+      }
+    };
+
+    cm.on('mousedown', handleMouseDown);
+    return () => {
+      cm.off('mousedown', handleMouseDown);
+    };
+  }, [graphqlOptions, handleClickReference]);
   const canShowSchema = schema && !schemaIsFetching && !schemaFetchError && schemaLastFetchTime > 0;
   return (
     <div className="graphql-editor">
